@@ -15,6 +15,9 @@ pip install -r requirements.txt
 python generate_data.py             # must print: 2450 3582 8 30 16 40 14
 python part_a_ingest.py             # writes outputs/ingest_report.json
 python part_a_clean.py              # writes data/clean/*.csv and the Part A reports in outputs/
+python build_db.py                  # builds data/care.db, runs the constraint tests
+python run_queries.py               # runs queries.sql, writes outputs/sql_<name>.csv
+python part_b_reconcile.py          # SQL vs pandas vs DuckDB, writes the Part B reports
 ```
 
 Later Parts add their commands below this list.
@@ -30,8 +33,26 @@ Outputs: `outputs/ingest_report.json`, `outputs/audit_report.csv`, `outputs/vali
 
 **A-2.** Trade-off. For `monthly_charges_inr` I used the median within `plan_id`. In `outputs/imputation_experiment.csv` its mean absolute error is INR 50.25, against INR 194.38 for the overall mean and INR 187.15 for the overall median. A wrong choice would therefore cost about INR 137 to INR 144 more error per imputed subscriber. The cost of my choice is that it depends on `plan_id` being right and on every plan having enough subscribers for a stable median. The overall median would be better when `plan_id` is missing or untrustworthy, or for a plan with only a handful of subscribers; in that case a plan median rests on too few rows.
 
+## Part B: SQLite schema and SQL
+
+Files: `schema.sql`, `build_db.py`, `queries.sql`, `run_queries.py`, `part_b_reconcile.py`.
+Outputs: `data/care.db`, `outputs/db_counts.csv`, `outputs/constraint_tests.csv`, `outputs/sql_<name>.csv` (nine queries),
+`outputs/subscriber_features.csv` (the q09 table that Part D reads), `outputs/sql_pandas_reconciliation.csv`,
+`outputs/q01_unpaged_rows.txt`, `outputs/engine_comparison.csv`.
+
+**B-1.** For a nightly job over 100 million rows I would pick DuckDB. On the window query q08 (usage trend) the measured times in `outputs/engine_comparison.csv` were 0.0202 s for DuckDB, 0.0406 s for SQLite and 0.4616 s for pandas, so pandas was about 23 times slower than DuckDB and SQLite about 2 times slower. On the simpler q07 pandas was fastest (0.0078 s against 0.0147 s for SQLite and 0.0148 s for DuckDB), so the winner depends on the query. These runs used 2,388 to 14,328 rows and one run each, so the exact ratios will not carry over to 100 million rows, and I did not test that size. I chose DuckDB because it works column by column, can spill to disk, and runs the same SQL I already wrote and checked in `queries.sql`. pandas must hold all 100 million rows in memory. SQLite stores rows one by one and is made for many small writes, not for scanning everything every night. The cost of DuckDB is one more dependency and a team that has to learn it. One more check on the SQL itself: in q05, `UNION` returns 1,261 rows and `UNION ALL` returns 1,501, a difference of 240 repeated rows, so the choice of set operator changes the answer as much as the choice of engine.
+
+**B-2.** Each failed insert was run with `PRAGMA foreign_keys = ON` and rolled back (`outputs/constraint_tests.csv`):
+- A subscriber with an unknown `plan_id` failed with `FOREIGN KEY constraint failed`, because the plan does not exist in `plans`.
+- A subscriber with an existing `subscriber_id` failed with `UNIQUE constraint failed: subscribers.subscriber_id`, because that primary key is already used.
+- A subscriber with an existing `phone` failed with `UNIQUE constraint failed: subscribers.phone`, because two subscribers cannot share a number.
+- A subscriber with no `name` failed with `NOT NULL constraint failed: subscribers.name`, because the name is required.
+- A ticket for an unknown subscriber failed with `FOREIGN KEY constraint failed`, because that subscriber does not exist.
+- A subscriber inserted without `country` and `support_calls_30d` did not fail; the defaults filled in `country=India` and `support_calls_30d=0`.
+
 ## Trade-off ledger
 
 | Answer | Alternatives compared | Measured numbers and file | Choice | What it costs |
 |---|---|---|---|---|
 | A-2 | Overall mean, overall median, median within plan | MAE INR 194.38 / 187.15 / 50.25 (`outputs/imputation_experiment.csv`) | Median within plan | Needs a reliable `plan_id` and enough subscribers per plan for a stable median |
+| B-1 | pandas, SQLite, DuckDB | q08: 0.4616 s / 0.0406 s / 0.0202 s; q07: 0.0078 s / 0.0147 s / 0.0148 s (`outputs/engine_comparison.csv`) | DuckDB | One more dependency; timings are from small data and one run, not 100 million rows |
