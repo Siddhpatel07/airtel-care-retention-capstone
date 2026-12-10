@@ -18,6 +18,8 @@ python part_a_clean.py              # writes data/clean/*.csv and the Part A rep
 python build_db.py                  # builds data/care.db, runs the constraint tests
 python run_queries.py               # runs queries.sql, writes outputs/sql_<name>.csv
 python part_b_reconcile.py          # SQL vs pandas vs DuckDB, writes the Part B reports
+python part_c_stats.py              # writes the seven Part C files in outputs/
+pytest -q tests/test_charts.py > outputs/pytest_charts.txt   # chart tests (pytest.ini sets pythonpath)
 ```
 
 Later Parts add their commands below this list.
@@ -50,9 +52,34 @@ Outputs: `data/care.db`, `outputs/db_counts.csv`, `outputs/constraint_tests.csv`
 - A ticket for an unknown subscriber failed with `FOREIGN KEY constraint failed`, because that subscriber does not exist.
 - A subscriber inserted without `country` and `support_calls_30d` did not fail; the defaults filled in `country=India` and `support_calls_30d=0`.
 
+## Part C: statistical evidence
+
+Files: `part_c_stats.py`, `charts.py`, `tests/test_charts.py`, `pytest.ini`.
+Outputs: `outputs/descriptives.csv`, `outputs/outliers.csv`, `outputs/sampling.csv`, `outputs/clt.json`,
+`outputs/hypothesis_tests.csv`, `outputs/confidence_intervals.csv`, `outputs/error_rates.csv`, `outputs/pytest_charts.txt`.
+All tests use the 3,492 closed tickets and alpha = 0.05. No image file is saved; the charts only return figures.
+
+**C-1.**
+- **T1 (one sample, mean against 24 hours).** H0: the mean resolution time is 24 hours. H1: it is not 24 hours. A one-sample t test fits because there is one group of tickets and one fixed promise to compare it with. Decision (t = 7.30, df 3491, p < 0.001, reject H0): on average a ticket takes about 26 hours, which is more than the 24 hours promised, and this is not luck.
+- **T2 (two independent samples, weekday against weekend).** H0: weekday and weekend tickets take the same mean time. H1: the means differ. An independent two-sample test fits because the two groups contain different tickets and are not paired. Decision (t = -1.34, df 3490, p = 0.18, fail to reject H0): we found no clear sign that weekend tickets are slower or faster than weekday tickets.
+- **T3 (paired, hours before against hours after for 30 agents).** H0: the mean difference (before minus after) is 0. H1: it is not 0. A paired test fits because each agent is measured twice, so the pairs must be kept together; an independent test would throw away that link and lose power. Decision (t = 4.82, df 29, p < 0.001, reject H0): agents were genuinely faster after than before, by more than chance would explain.
+- **T4 (one-way ANOVA, four metro cities).** H0: all four cities have the same mean resolution time. H1: at least one city differs. ANOVA fits because there are more than two groups and the question is about means; running six pairwise t tests instead would raise the chance of a false alarm. Decision (F = 12.38, df 3 and 2,217, p < 0.001, reject H0): the cities do not perform the same, and the confidence intervals point to Hyderabad as the slow one.
+- **T5 (chi-square, city against channel).** H0: the channel mix (call, app, store and so on) does not depend on city. H1: it does. A chi-square test fits because both variables are categories, so we are comparing a table of counts and not means. Decision (chi-square = 42.39, df 6, p < 0.001, reject H0): customers in different cities contact care through different channels.
+
+**C-2.** Trade-off. The measured Type I error rate (true mean 24, so H0 is true) was 0.0685 at 40 tickets per study and 0.0555 at 160, both close to the 5% we asked for, so the test does not raise false alarms at either size. At a true mean of 28 hours, the power (1 minus the Type II error rate) was 0.26 at 40 tickets and 0.8915 at 160; at 40 tickets the study misses a real 4-hour delay about 74 times in 100, while at 160 it misses it about 11 times in 100. Moving from 40 to 160 tickets costs 120 extra tickets to review in every study, which is 4 times the reviewing work, and in return the chance of catching a 4-hour slowdown goes from about 1 in 4 to about 9 in 10. Where a missed slowdown is expensive I would pay for 160; where review is expensive and only large gaps matter, 40 is too weak for a 4-hour gap, so I would not use it for this decision.
+
+**C-3.**
+- **City bar chart.** Audience: regional care managers. Message: Hyderabad is the slowest metro at 30.1 hours on average and Bengaluru the fastest at 23.5. A bar chart fits because it compares one number across four named categories, and the bars start at zero so their heights are not exaggerated.
+- **Resolution-time histogram.** Audience: the care head and operations leadership. Message: most tickets close quickly (median 21.9 hours) but a long tail pulls the mean up to 26.1 hours across 3,492 tickets. A histogram fits because the message is about the shape of one numeric variable, and the median and mean lines show the skew that a single average would hide.
+- **Correlation heatmap.** Audience: the data science team and retention analysts. Message: the strongest link in the subscriber table is retention_offer_declined with churned (r = 0.82). A heatmap fits because it shows every pair of numeric columns at once, so a reader can scan for strong pairs. That 0.82 also warns me that retention_offer_declined may be recorded after the subscriber decides to leave, so I will check it for leakage before using it in the Part D model.
+
+**C-4.** Trade-off. I would use the IQR rule at 1.5 to send slow tickets for manual review. From `outputs/outliers.csv` it flags 160 tickets, about 4.6% of 3,492, which are the tickets above 59.9 hours (Q3 of 32.9 plus 1.5 times the IQR of 18.0). A stricter rule, IQR at 3.0, would send only 34 tickets (above 86.9 hours), so it is cheaper to review but it would miss 126 tickets that took between about 60 and 87 hours, which is more than two and a half days. A looser rule, IQR at 1.0, would send 254 tickets (above 50.9 hours), which is 94 more reviews for tickets that are slow but only a little past the promise. The z-score rule at 3 sends 64 tickets and misses 96 of the 160 that the IQR 1.5 rule catches, because the long tail inflates the standard deviation and pushes its cutoff up to about 76 hours. So I chose IQR 1.5 as the middle point: it does not depend on the mean and standard deviation that the tail distorts, and 160 reviews is a workload a team can actually do.
+
 ## Trade-off ledger
 
 | Answer | Alternatives compared | Measured numbers and file | Choice | What it costs |
 |---|---|---|---|---|
 | A-2 | Overall mean, overall median, median within plan | MAE INR 194.38 / 187.15 / 50.25 (`outputs/imputation_experiment.csv`) | Median within plan | Needs a reliable `plan_id` and enough subscribers per plan for a stable median |
 | B-1 | pandas, SQLite, DuckDB | q08: 0.4616 s / 0.0406 s / 0.0202 s; q07: 0.0078 s / 0.0147 s / 0.0148 s (`outputs/engine_comparison.csv`) | DuckDB | One more dependency; timings are from small data and one run, not 100 million rows |
+| C-2 | 40 against 160 tickets per study | Power at true mean 28: 0.26 against 0.8915; Type I 0.0685 against 0.0555 (`outputs/error_rates.csv`) | Prefer 160 per study when a missed delay is costly | 120 extra tickets to review per study (4 times the work) |
+| C-4 | IQR 1.0 / 1.5 / 3.0 and z-score 3 | 254 / 160 / 34 / 64 tickets flagged (`outputs/outliers.csv`) | IQR 1.5 | 160 manual reviews; a stricter rule (IQR 3.0) would miss 126 tickets taking 60 to 87 hours |
