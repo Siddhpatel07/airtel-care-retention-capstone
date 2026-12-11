@@ -21,6 +21,8 @@ python part_b_reconcile.py          # SQL vs pandas vs DuckDB, writes the Part B
 python part_c_stats.py              # writes the seven Part C files in outputs/
 pytest -q tests/test_charts.py > outputs/pytest_charts.txt   # chart tests (pytest.ini sets pythonpath)
 python part_d_model.py              # churn model; writes the Part D files and outputs/churn_scores.csv
+python part_e_extract.py            # Part E1: validated extraction, writes the four extraction files
+pytest -q tests                     # chart and contract tests
 ```
 
 Later Parts add their commands below this list.
@@ -94,6 +96,16 @@ Outputs: `outputs/split_and_baseline.json`, `outputs/leakage_scan.csv`, `outputs
 
 **D-5.** Coefficients are on standardised features (`outputs/lr_coefficients.csv`). First, `usage_change_pct` has the largest negative coefficient (-0.94), so a subscriber whose data usage is falling is much more likely to churn; I would ask care to call subscribers in the High risk band whose usage dropped, before they cancel. Second, `contract_two-year` (-0.56) and `contract_one-year` (-0.43) are negative compared with a month-to-month contract, so I would make a one-year or two-year plan the first retention offer to High-band month-to-month subscribers. The coefficients also show that `monthly_charges_inr` (+0.90) and `tickets_90d` (+0.61) push risk up. What the coefficients do not prove: they show association in this data, not cause. A subscriber who signs a longer contract may be different from one who does not (more loyal to start with), so moving people onto a two-year contract may not lower their churn by 0.56 units; only a controlled trial could show that. Features that move together (such as `monthly_charges_inr` and `usage_3m_avg_gb`) also share credit, so a single coefficient should be read with care.
 
+## Part E: care assistant
+
+### E1. Validated ticket extraction
+
+Files: `contract.py` (the one contract, the strict parser and the checker), `part_e_extract.py`, `tests/test_contract.py`.
+Outputs: `outputs/extraction_tradeoff.csv`, `outputs/extraction_results.csv`, `outputs/prompt_cleaning.json`, `outputs/extraction_quality.json`.
+The contract is one dictionary in `contract.py`; it is written into the prompt and used by the checker, so the allowed values exist in one place only. A bad reply is never repaired: a reply in a code fence is a parse failure.
+
+**E-1.** Trade-off. With one attempt only 230 of 300 tickets are accepted and 70 are rejected, at a cost of 256,469 prompt characters. The second attempt buys 63 more accepted tickets (293 in all) and brings rejections down from 70 to 7; it costs 70 extra model calls (mean attempts 1.2333) and 67,905 more prompt characters, about 1,080 characters for each recovered ticket, because the retry prompt carries the feedback line. The third attempt buys nothing: accepted stays at 293 and rejected at 7, and it costs 7 more calls (mean attempts 1.2567) and 6,893 more characters. I would ship `max_attempts` 2. The 7 rejected tickets all have `failure_reason` parse: for them the model answers in plain sentences and never produces JSON, on any attempt, so no amount of feedback repairs them. This teaches me that retries cannot be the last line of defence: after the last retry a ticket must go to a visible fallback, such as a manual-review queue with its reason logged, and its values must never be guessed or repaired in code; here that is 7 of 300 tickets, or 2.3%. The cleaning step (`clean_for_prompt`) removes 7.41% of the ticket text (30,747 to 28,469 characters, a saving of 2,278 characters), though that is under 1% of all prompt characters because the contract text is sent with every ticket.
+
 ## Trade-off ledger
 
 | Answer | Alternatives compared | Measured numbers and file | Choice | What it costs |
@@ -105,3 +117,4 @@ Outputs: `outputs/split_and_baseline.json`, `outputs/leakage_scan.csv`, `outputs
 | D-2 | 16 model families | lr: CV AUC 0.878, F1 0.545, train/CV accuracy 0.902/0.898; dt_entropy 1.000/0.842; rf_100 1.000/0.891 (`outputs/model_comparison.csv`) | Logistic regression | Straight-line effects only; cannot find interactions |
 | D-3 | none, class_weight_balanced, SMOTE | Recall 0.348 / 0.758 / 0.742; accuracy 0.885 / 0.791 / 0.793 (`outputs/imbalance_comparison.csv`) | class_weight_balanced for catching churners | About 0.094 lower accuracy and 134 contacts instead of 35 on the test rows |
 | D-4 | Threshold by F1 or by money | Net value INR 26,700 at 0.25 against 27,160 at 0.30 (`outputs/threshold_table.csv`, `outputs/chosen_threshold.json`) | 0.30 (maximum net value) | At contact cost INR 1,000 the best grid threshold moves to 0.70 (INR 8,880), the edge of the grid |
+| E-1 | max_attempts 1, 2 and 3 | Accepted 230 / 293 / 293; rejected 70 / 7 / 7; prompt characters 256,469 / 324,374 / 331,267 (`outputs/extraction_tradeoff.csv`) | max_attempts 2 | 70 extra calls and 67,905 extra characters; the 7 prose replies still need a manual fallback |
