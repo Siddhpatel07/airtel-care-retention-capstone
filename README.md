@@ -26,6 +26,7 @@ python rag.py                       # Part E2: retrieval grid, choice and prompt
 python guards.py                    # Part E3: guard rails and rate limiter
 pytest -q tests/test_app.py > outputs/pytest_app.txt   # Part E4: app tests
 streamlit run app.py                # Part E4: opens the care console on your own computer (local only)
+python part_e_queue.py              # Part E5: priority queues, writes the queue files
 pytest -q tests                     # chart and contract tests
 ```
 
@@ -135,6 +136,22 @@ Files: `guards.py`, `tests/test_guards.py`. Outputs: `outputs/guard_results.csv`
 Files: `app.py`, `tests/test_app.py`. Output: `outputs/pytest_app.txt`.
 `streamlit run app.py` opens a local page on your own computer. The app asks the guard first; a blocked message shows a warning, an answer from the help-centre articles shows in green, and the fallback or the refusal shows as an error. It uses the set-up in `outputs/rag_choice.json` (`article` chunks, k = 3, threshold 0.30), builds the chunk store once with `st.cache_resource`, and keeps a history in the sidebar. It needs no key and no network, and it creates no public address.
 
+### E5. Priority queue
+
+File: `part_e_queue.py`. Outputs: `outputs/priority_queue.csv` (risk-aware order), `outputs/queue_evaluation.json`.
+The 293 accepted extractions are joined to `created_at` and to Part D's `risk_band` and `churn_probability`, then sorted on the whole key (no tie remains) into two queues of 25 tickets.
+
+**E-4.** Trade-off. The urgency-only queue holds 25 tickets of 25 different subscribers, of whom 12% churned, which is below the 13.9% base rate, so it is no better than picking at random; 17 of its 25 tickets belong to Low-band subscribers. The risk-aware queue holds 25 tickets of 23 subscribers, all High band, of whom 60.9% churned (14 of 23): a lift of 4.39 over the base rate and more than five times the urgency-only rate. What it gains is that the care team calls first the urgent tickets of the people most likely to leave. Who it pushes down are the 17 Low-band tickets: they are still urgent and still in the list, but among the 98 urgent tickets they move behind the 25 High-band and 14 Medium-band ones, to positions 40 to 56, so a Low-band customer with an urgent problem waits longer. I would ship the urgency-only queue instead when a service promise says urgent tickets must be handled strictly in order of arrival whatever the customer is worth, when the churn scores are missing, old or no longer trusted (for example after a data change or a leaked column), or when the tickets in question are about safety or an outage, where customer value should not decide who is helped first.
+
+## Decision memo
+
+**For the care team.** Put the risk-aware queue in front of the team, driven by a logistic regression and an outreach threshold of 0.30. The model has a cross-validated AUC of 0.878. On the 478 test subscribers, 0.30 contacts 70 people, reaches 37 of the 66 churners and nets INR 27,160, against INR 26,700 at the F1-best threshold. In the queue test, the 25 urgent tickets belong to 23 subscribers, 60.9% of whom churned, against 12% for urgency-only and 13.9% overall (lift 4.39). Ticket reading uses `max_attempts` 2 and accepts 293 of 300; the 7 failures go to a person. Customer questions are answered from whole articles, top 3, similarity cut-off 0.30: 0 wrong answers, 19 correct answers, 10 correct refusals and 11 questions sent to the fallback.
+
+**Three biggest risks.**
+1. The data is synthetic and the language and embedding models are stand-ins, so none of these numbers will hold on real Airtel data.
+2. The money case rests on assumed figures (35% retained, INR 4,800 value, INR 500 per contact); at INR 1,000 per contact the best threshold moves to 0.70 or higher.
+3. The evidence is thin: the queue result comes from 23 subscribers, and a leaked column such as `cancellation_reason` would make the model look perfect and fail in real use.
+
 ## Trade-off ledger
 
 | Answer | Alternatives compared | Measured numbers and file | Choice | What it costs |
@@ -148,3 +165,4 @@ Files: `app.py`, `tests/test_app.py`. Output: `outputs/pytest_app.txt`.
 | D-4 | Threshold by F1 or by money | Net value INR 26,700 at 0.25 against 27,160 at 0.30 (`outputs/threshold_table.csv`, `outputs/chosen_threshold.json`) | 0.30 (maximum net value) | At contact cost INR 1,000 the best grid threshold moves to 0.70 (INR 8,880), the edge of the grid |
 | E-1 | max_attempts 1, 2 and 3 | Accepted 230 / 293 / 293; rejected 70 / 7 / 7; prompt characters 256,469 / 324,374 / 331,267 (`outputs/extraction_tradeoff.csv`) | max_attempts 2 | 70 extra calls and 67,905 extra characters; the 7 prose replies still need a manual fallback |
 | E-2 | article / window, k 1 / 3, threshold 0.15 to 0.40 (24 settings) | Chosen setting: 0 wrong, 19 correct answers, 11 over-refusals, 10 correct refusals; window k=3 at 0.25: 9 wrong (`outputs/retrieval_eval.csv`) | article, k=3, threshold 0.30 | 11 answerable questions go to the fallback; hit rate at rank 1 is only 0.70 because the embedding matches words, not meaning |
+| E-4 | Urgency-only queue against risk-aware queue | Churn rate of queued subscribers 0.12 against 0.6087; lift 4.39; 17 Low-band tickets pushed back (`outputs/queue_evaluation.json`) | Risk-aware queue | Urgent tickets of Low-band customers wait behind 39 other urgent tickets (positions 40 to 56) |
